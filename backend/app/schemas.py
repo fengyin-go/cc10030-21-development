@@ -29,3 +29,15 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class BatchHandoverPayload(BaseModel):
+    """到港日历多选后续挂靠、一次提交的批量交接请求。"""
+    voyage_id: Any
+    ports: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class TidalWindowPayload(BaseModel):
+    """潮窗可用性试算：不写数据，只返回是否会与其它船冲突。"""
+    port: str
+    window_code: str | None = None

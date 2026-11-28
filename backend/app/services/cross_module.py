@@ -142,23 +142,81 @@ def check_crew_shift_overlap(
 
 
 def port_call_in_sequence(voyage_id: str | int) -> tuple[bool, str]:
-    """港口挂靠必须按航线顺序：前一个挂靠未离港不能新增后续挂靠。"""
+    """港口挂靠必须按航线顺序：前一个挂靠未离港不能新增后续挂靠。
+
+    注意：批量交接允许一次性登记未来挂靠，创建环节不再拦截；
+    顺序约束改在挂靠确认/离港动作和泊位实靠确认时执行。
+    """
     voyage = require_entity("voyage", voyage_id)
     if voyage is None:
         return True, ""  # 存在性由基础逻辑校验
 
-    port_calls = [
-        row for row in store.rows("port_call")
-        if str(row.get("航次编号", "")) == str(voyage_id)
-    ]
-    # 按 id 模拟顺序
-    port_calls.sort(key=lambda r: int(r.get("id", 0)))
-
+    port_calls = voyage_port_calls(voyage_id)
     for i in range(len(port_calls) - 1):
         prev = port_calls[i]
         if prev.get("status") != "已离港":
             return False, f"前一个挂靠（{prev.get('挂靠港口', '')}）尚未离港，不能新增后续挂靠"
     return True, ""
+
+
+def voyage_port_calls(voyage_id: str | int) -> list[dict[str, Any]]:
+    """按登记顺序返回航次下的全部挂靠记录。"""
+    port_calls = [
+        row for row in store.rows("port_call")
+        if str(row.get("航次编号", "")) == str(voyage_id)
+    ]
+    port_calls.sort(key=lambda r: int(r.get("id", 0)))
+    return port_calls
+
+
+def find_port_call(voyage_id: str | int, port: str) -> dict[str, Any] | None:
+    """查找航次在指定港口的挂靠记录。"""
+    for row in voyage_port_calls(voyage_id):
+        if str(row.get("挂靠港口", "")) == str(port):
+            return row
+    return None
+
+
+def voyage_handovers(voyage_id: str | int) -> list[dict[str, Any]]:
+    """按港次顺序返回航次的未来港次交接表记录。"""
+    rows = [
+        row for row in store.rows("handover")
+        if str(row.get("航次编号", "")) == str(voyage_id)
+    ]
+    rows.sort(key=lambda r: (int(r.get("港次序号", 0) or 0), int(r.get("id", 0))))
+    return rows
+
+
+def handover_predecessors_berthed(handover_row: dict[str, Any]) -> tuple[bool, str]:
+    """实际靠泊顺序校验：同一航次上序号更小的港次必须已经实靠。"""
+    voyage_id = handover_row.get("航次编号", "")
+    seq = int(handover_row.get("港次序号", 0) or 0)
+    for earlier in voyage_handovers(voyage_id):
+        if int(earlier.get("港次序号", 0) or 0) >= seq:
+            continue
+        if earlier.get("预约状态") != "已实靠":
+            return False, (
+                f"前序港次（{earlier.get('挂靠港口', '')}）尚未实靠，"
+                f"不能先办理{handover_row.get('挂靠港口', '')}靠泊"
+            )
+    return True, ""
+
+
+def tidal_window_available(port: str, window_code: str, exclude_berth_id: int | None = None) -> bool:
+    """潮窗在同一港口内不能被其他未释放的泊位办理单占用。
+
+    已释放的预约已归还潮窗，不再算作占用，下一艘船可以重新使用。
+    """
+    for berth in store.rows("berth"):
+        if str(berth.get("港口名称", "")) != str(port):
+            continue
+        if berth.get("status") == "已释放":
+            continue
+        if exclude_berth_id is not None and int(berth.get("id", 0)) == exclude_berth_id:
+            continue
+        if str(berth.get("潮窗编号", "")) == str(window_code):
+            return False
+    return True
 
 
 def check_fuel_consumption_between_refuels(
